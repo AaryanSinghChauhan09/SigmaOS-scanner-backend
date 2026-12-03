@@ -1,6 +1,6 @@
 //! SigmaScanner - Scanner Management System
 //!
-//! Provides comprehensive scanner management inspired by Linux SANE and scanner backends.
+//! Provides comprehensive scanner management SigmaOS-native component
 //! Supports scanner discovery, scan job management, and image acquisition.
 
 
