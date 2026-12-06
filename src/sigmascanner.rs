@@ -3,12 +3,11 @@
 //! Provides comprehensive scanner management SigmaOS-native component
 //! Supports scanner discovery, scan job management, and image acquisition.
 
-
 extern crate alloc;
 
 use alloc::{
     collections::BTreeMap,
-    string::{String, ToString},
+    string::String,
     vec::Vec,
 };
 
