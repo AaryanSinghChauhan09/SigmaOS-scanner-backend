@@ -5,11 +5,7 @@
 
 extern crate alloc;
 
-use alloc::{
-    collections::BTreeMap,
-    string::String,
-    vec::Vec,
-};
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
 
 /// Scanner state
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
