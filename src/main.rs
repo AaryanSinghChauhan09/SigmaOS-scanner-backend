@@ -1,20 +1,14 @@
-//! SigmaOS-scanner-backend — CLI over the persistent scanner store.
+//! SigmaOS-scanner-backend — SANE scanner CLI.
 //!
 //! Commands:
-//!   scanner add <id> <name> [kind] [detail]
-//!   scanner list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
-//!
-//! Store location: `--store PATH`, `$SIGMAOS_SCANNER_BACKEND_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/scanner-backend.db`.
+//!   list                          — enumerate devices (scanimage -L)
+//!   scan <device-uri> <out-path> [--res DPI] [--format FMT]
+//!   formats                       — list supported output formats
 
-use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use scanner_backend::{Event, Scanner, ScannerBackend};
+use scanner_backend::{list_devices, scan, ScanFormat, ScanOptions};
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
     eprintln!("sigmaos-scanner-backend: {msg}");
@@ -23,53 +17,14 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
 
 fn usage() -> ! {
     eprintln!(
-        "usage: sigmaos-scanner-backend [--store PATH] <command>\n\
+        "usage: sigmaos-scanner-backend <command>\n\
          \n\
          commands:\n\
-         \x20 scanner add <id> <name> [kind] [detail]\n\
-         \x20 scanner list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
+         \x20 list\n\
+         \x20 scan <device-uri> <output> [--res DPI] [--format pnm|tiff|png|jpeg|pdf]\n\
+         \x20 formats"
     );
     std::process::exit(2);
-}
-
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_SCANNER_BACKEND_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/scanner-backend.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|h| PathBuf::from(h).join(".local/state/sigmaos/scanner-backend.db"))
-        })
-        .unwrap_or_else(|| PathBuf::from("scanner-backend.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
-            }
-        } else {
-            rest.push(a.clone());
-        }
-    }
-    Ok((path, rest))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 fn main() -> ExitCode {
@@ -77,88 +32,72 @@ fn main() -> ExitCode {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         usage();
     }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
+    let Some((cmd, rest)) = args.split_first() else {
+        usage();
     };
-    let mut store = match ScannerBackend::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "scanner" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_scanner(Scanner {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+    match cmd.as_str() {
+        "list" => match list_devices() {
+            Ok(devs) => {
+                if devs.is_empty() {
+                    println!("no scanner devices found");
                 }
-            }
-            Some("list") => {
-                for it in store.scanners() {
-                    println!("{}\t{}\t{}\t{}", it.id, it.name, it.kind, it.detail);
+                for d in &devs {
+                    println!("{}\t{}", d.uri, d.description);
                 }
+                ExitCode::SUCCESS
             }
-            _ => usage(),
+            Err(e) => fail(format!("scanimage -L failed: {e}")),
         },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+        "formats" => {
+            for f in [
+                ScanFormat::Pnm,
+                ScanFormat::Tiff,
+                ScanFormat::Png,
+                ScanFormat::Jpeg,
+                ScanFormat::Pdf,
+            ] {
+                println!("{}", f.as_str());
+            }
+            ExitCode::SUCCESS
+        }
+        "scan" => {
+            let (Some(device), Some(output)) = (rest.first(), rest.get(1)) else {
+                return fail("usage: scan <device-uri> <output> [--res DPI] [--format FMT]");
+            };
+            let mut opts = ScanOptions {
+                device: device.clone(),
+                output: output.clone(),
+                timeout: Duration::from_secs(600),
+                ..Default::default()
+            };
+            let mut i = 2;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--res" | "--resolution" => {
+                        let Some(v) = rest.get(i + 1).and_then(|s| s.parse().ok()) else {
+                            return fail("scan: --res needs a DPI value");
+                        };
+                        opts.resolution = v;
+                        i += 2;
+                    }
+                    "--format" => {
+                        let Some(v) = rest.get(i + 1).and_then(|s| ScanFormat::parse(s)) else {
+                            return fail("scan: --format needs pnm|tiff|png|jpeg|pdf");
+                        };
+                        opts.format = v;
+                        i += 2;
+                    }
+                    other => return fail(format!("scan: unknown option {other}")),
                 }
             }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
+            match scan(&opts) {
+                Ok(path) => {
+                    println!("scanned -> {path}");
+                    ExitCode::SUCCESS
                 }
+                Err(e) => fail(format!("scan failed: {e}")),
             }
-            _ => usage(),
-        },
-        "stats" => {
-            println!("scanners: {}", store.scanner_count());
-            println!("events: {}", store.event_count());
         }
         _ => usage(),
     }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
-        }
-    }
-    ExitCode::SUCCESS
 }

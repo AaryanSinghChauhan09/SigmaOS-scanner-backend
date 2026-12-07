@@ -1,181 +1,170 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-scanner-backend: scanner backend component model.
+//! SigmaOS-scanner-backend: SANE scanner backend.
 //!
-//! Real implementation: scanners, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Real implementation: `scanimage` device discovery and image
+//! acquisition, layered over the in-memory SANE-style model in
+//! `sigmascanner`. Backend binary is `SIGMAOS_SCANIMAGE` or `scanimage`.
 
 /// SANE-style scanner management module.
 pub mod sigmascanner;
 
-use std::collections::BTreeMap;
-use std::fmt;
+use std::io;
+use std::process::{Command, Stdio};
+use std::time::Duration;
 
+/// A scanner device discovered via `scanimage -L`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Scanner {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+pub struct ScannerDevice {
+    /// Backend URI, e.g. `escl:https://192.168.1.91:443` or `airscan:e1:...`.
+    pub uri: String,
+    /// Human description from scanimage (vendor/model/type text).
+    pub description: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
+/// Where the scanimage binary lives.
+fn scanimage_bin() -> String {
+    std::env::var("SIGMAOS_SCANIMAGE")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "scanimage".to_string())
 }
 
-#[derive(Debug)]
-pub enum ScannerBackendError {
-    EmptyScannerName,
-    DuplicateScanner(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
-}
-
-impl fmt::Display for ScannerBackendError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyScannerName => write!(f, "scanner name must not be empty"),
-            Self::DuplicateScanner(id) => write!(f, "duplicate scanner {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
-    }
-}
-
-impl std::error::Error for ScannerBackendError {}
-
-pub struct ScannerBackend {
-    pub name: String,
-    scanners: BTreeMap<String, Scanner>,
-    events: BTreeMap<String, Event>,
-}
-
-impl ScannerBackend {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            scanners: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
-
-    pub fn add_scanner(&mut self, item: Scanner) -> Result<(), ScannerBackendError> {
-        if item.name.trim().is_empty() {
-            return Err(ScannerBackendError::EmptyScannerName);
-        }
-        let id = item.id.clone();
-        if self.scanners.contains_key(&id) {
-            return Err(ScannerBackendError::DuplicateScanner(id.clone()));
-        }
-        self.scanners.insert(id, item);
-        Ok(())
-    }
-
-    pub fn scanner_count(&self) -> usize {
-        self.scanners.len()
-    }
-
-    pub fn get_scanner(&self, id: &str) -> Option<&Scanner> {
-        self.scanners.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), ScannerBackendError> {
-        if event.subject.trim().is_empty() {
-            return Err(ScannerBackendError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn scanners(&self) -> impl Iterator<Item = &Scanner> {
-        self.scanners.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.scanners.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, ScannerBackendError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(ScannerBackendError::Io(e)),
+/// Parse `scanimage -L` output:
+/// `device \`URI' is a DESCRIPTION`
+pub fn parse_device_list(out: &str) -> Vec<ScannerDevice> {
+    let mut devs = Vec::new();
+    for line in out.lines() {
+        let line = line.trim();
+        let Some(rest) = line.strip_prefix("device `") else {
+            continue;
         };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || ScannerBackendError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_scanner(Scanner {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
+        let Some((uri, desc)) = rest.split_once("' is a ") else {
+            continue;
+        };
+        devs.push(ScannerDevice {
+            uri: uri.to_string(),
+            description: desc.trim().to_string(),
+        });
+    }
+    devs
+}
+
+/// Enumerate scanner devices via `scanimage -L`.
+pub fn list_devices() -> io::Result<Vec<ScannerDevice>> {
+    let out = Command::new(scanimage_bin())
+        .arg("-L")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()?;
+    if !out.status.success() {
+        return Ok(Vec::new());
+    }
+    Ok(parse_device_list(&String::from_utf8_lossy(&out.stdout)))
+}
+
+/// Output formats scanimage supports for `--format`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanFormat {
+    Pnm,
+    Tiff,
+    Png,
+    Jpeg,
+    Pdf,
+}
+
+impl ScanFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pnm => "pnm",
+            Self::Tiff => "tiff",
+            Self::Png => "png",
+            Self::Jpeg => "jpeg",
+            Self::Pdf => "pdf",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "pnm" => Some(Self::Pnm),
+            "tiff" | "tif" => Some(Self::Tiff),
+            "png" => Some(Self::Png),
+            "jpeg" | "jpg" => Some(Self::Jpeg),
+            "pdf" => Some(Self::Pdf),
+            _ => None,
+        }
+    }
+}
+
+/// Options for one acquisition.
+#[derive(Debug, Clone)]
+pub struct ScanOptions {
+    /// Device URI from `list_devices` (required).
+    pub device: String,
+    /// Output path scanimage writes to.
+    pub output: String,
+    /// DPI resolution (0 = device default).
+    pub resolution: u32,
+    /// Output format.
+    pub format: ScanFormat,
+    /// Acquisition timeout for the child process.
+    pub timeout: Duration,
+}
+
+impl Default for ScanOptions {
+    fn default() -> Self {
+        Self {
+            device: String::new(),
+            output: String::new(),
+            resolution: 0,
+            format: ScanFormat::Pnm,
+            timeout: Duration::from_secs(300),
+        }
+    }
+}
+
+/// Run one scan. Returns the output path on success. Fails fast when the
+/// device is empty or the binary is missing.
+pub fn scan(opts: &ScanOptions) -> io::Result<String> {
+    if opts.device.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "scan: empty device URI",
+        ));
+    }
+    if opts.output.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "scan: empty output path",
+        ));
+    }
+    let mut cmd = Command::new(scanimage_bin());
+    cmd.arg(format!("--device-name={}", opts.device))
+        .arg(format!("--format={}", opts.format.as_str()))
+        .arg(&opts.output)
+        .stdin(Stdio::null());
+    if opts.resolution > 0 {
+        cmd.arg(format!("--resolution={}", opts.resolution));
+    }
+    let mut child = cmd.spawn()?;
+    // Bounded wait: scanimage has no timeout flag of its own.
+    let deadline = std::time::Instant::now() + opts.timeout;
+    loop {
+        match child.try_wait()? {
+            Some(status) => {
+                if status.success() {
+                    return Ok(opts.output.clone());
                 }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
+                return Err(io::Error::other(format!("scanimage exited with {status}")));
+            }
+            None => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "scan timed out"));
                 }
-                _ => return Err(bad()),
+                std::thread::sleep(Duration::from_millis(100));
             }
         }
-        Ok(store)
     }
 }
 
@@ -183,61 +172,55 @@ impl ScannerBackend {
 mod tests {
     use super::*;
 
-    fn sample_scanner(id: &str, name: &str) -> Scanner {
-        Scanner {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
+    #[test]
+    fn parse_real_scanimage_output() {
+        let out = "device `escl:https://192.168.1.91:443' is a Canon MF240 platen,adf scanner\n\
+                   device `airscan:e1:Canon MF240' is a eSCL Canon MF240 ip=192.168.1.91\n\
+                   some unrelated warning line\n";
+        let devs = parse_device_list(out);
+        assert_eq!(devs.len(), 2);
+        assert_eq!(devs[0].uri, "escl:https://192.168.1.91:443");
+        assert!(devs[0].description.contains("Canon MF240"));
+        assert_eq!(devs[1].uri, "airscan:e1:Canon MF240");
+    }
+
+    #[test]
+    fn format_parse() {
+        assert_eq!(ScanFormat::parse("TIFF"), Some(ScanFormat::Tiff));
+        assert_eq!(ScanFormat::parse("jpg"), Some(ScanFormat::Jpeg));
+        assert_eq!(ScanFormat::parse("bogus"), None);
+    }
+
+    #[test]
+    fn scan_rejects_empty_device() {
+        let opts = ScanOptions {
+            output: "/tmp/x.pnm".into(),
+            ..Default::default()
+        };
+        assert!(scan(&opts).is_err());
+    }
+
+    #[test]
+    fn list_devices_with_stub() {
+        // Point SIGMAOS_SCANIMAGE at a stub that prints canned output.
+        let dir = std::env::temp_dir().join(format!("sigscan-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stub = dir.join("scanimage");
+        std::fs::write(
+            &stub,
+            "#!/bin/sh\necho \"device \\`fake:scanner' is a Test Scanner 3000\"\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-    }
-
-    #[test]
-    fn test_create() {
-        let m = ScannerBackend::new("ScannerBackend");
-        assert_eq!(m.name, "ScannerBackend");
-        assert_eq!(m.scanner_count(), 0);
-        assert_eq!(m.event_count(), 0);
-    }
-
-    #[test]
-    fn test_add_scanner() {
-        let mut m = ScannerBackend::new("ScannerBackend");
-        m.add_scanner(sample_scanner("a1", "Alpha")).unwrap();
-        assert_eq!(m.scanner_count(), 1);
-        assert!(m.get_scanner("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = ScannerBackend::new("ScannerBackend");
-        assert!(m.add_scanner(sample_scanner("x", "   ")).is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = ScannerBackend::new("ScannerBackend");
-        m.add_scanner(sample_scanner("x", "One")).unwrap();
-        assert!(m.add_scanner(sample_scanner("x", "Two")).is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = ScannerBackend::new("ScannerBackend");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+        std::env::set_var("SIGMAOS_SCANIMAGE", &stub);
+        let devs = list_devices().unwrap();
+        std::env::remove_var("SIGMAOS_SCANIMAGE");
+        assert_eq!(devs.len(), 1);
+        assert_eq!(devs[0].uri, "fake:scanner");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
