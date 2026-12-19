@@ -1,6 +1,6 @@
 ---
 name: sigmaos-scanner-backend-maintenance
-description: Maintain SigmaOS-scanner-backend (system): Scanner Backend
+description: "Maintain SigmaOS-scanner-backend (system): Scanner Backend"
 ---
 
 # SigmaOS-scanner-backend Maintenance & Parity Skill
