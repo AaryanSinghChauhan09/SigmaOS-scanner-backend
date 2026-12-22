@@ -3,7 +3,7 @@ name = "SigmaOS-scanner-backend"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS scanner-backend component - printing"
+description = "Scanner Backend"
 
 [lib]
 name = "scanner_backend"
