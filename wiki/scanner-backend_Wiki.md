@@ -4,7 +4,7 @@ Scanner Backend
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-scanner-backend`
 - **Maturity:** Implemented
 - **Language:** rust
 
