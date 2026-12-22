@@ -1,6 +1,6 @@
 # SigmaOS-scanner-backend
 
-- **Description:** Scanner Backend
+- **Description:** SANE scanner backend.
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 3 source file(s), ~657 non-empty LOC
 - **Tests:** `tests/` present

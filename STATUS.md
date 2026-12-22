@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** Scanner Backend
+- **Description:** SANE scanner backend.
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-scanner-backend` · Version `0.1.0` · Kind `printing` · Category `Printing`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** Yes

@@ -3,7 +3,7 @@ name = "SigmaOS-scanner-backend"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "Scanner Backend"
+description = "SANE scanner backend."
 upstream = []
 
 [contract]

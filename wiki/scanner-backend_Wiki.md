@@ -1,6 +1,6 @@
 # SigmaOS-scanner-backend Component Wiki
 
-Scanner Backend
+SANE scanner backend.
 
 ## Component contract
 

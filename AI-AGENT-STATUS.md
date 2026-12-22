@@ -7,7 +7,7 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 ## Current working status
 
 - **Component:** SigmaOS-scanner-backend
-- **Description:** Scanner Backend
+- **Description:** SANE scanner backend.
 - **Implementation:** Rust — 4 source file(s), ~667 LOC + 1 shell script(s), ~77 LOC
 - **Language:** rust · **Maturity:** Implemented
 - **Tests:** `tests/` present · **CI workflows:** 3

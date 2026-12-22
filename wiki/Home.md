@@ -1,10 +1,10 @@
 # SigmaOS-scanner-backend
 
-Scanner Backend
+SANE scanner backend.
 
 ## Overview
 
-`SigmaOS-scanner-backend` — Scanner Backend. It follows the fleet-wide
+`SigmaOS-scanner-backend` — SANE scanner backend.. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 
