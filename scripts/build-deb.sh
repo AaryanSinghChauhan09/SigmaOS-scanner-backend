@@ -61,7 +61,7 @@ trap 'rm -rf "$STAGE"' EXIT
 mkdir -p "${STAGE}/DEBIAN" \
          "${STAGE}/usr/bin" \
          "${STAGE}/usr/share/doc/sigmaos-scanner-backend"
-install -m 755 "target/${TARGET_SUBDIR}${PROFILE}/SigmaOS-scanner-backend" \
+install -m 755 "target/${TARGET_SUBDIR}${PROFILE}/SigmaOS_scanner_backend" \
         "${STAGE}/usr/bin/sigmaos-scanner-backend"
 install -m 644 debian/copyright \
         "${STAGE}/usr/share/doc/sigmaos-scanner-backend/copyright"
